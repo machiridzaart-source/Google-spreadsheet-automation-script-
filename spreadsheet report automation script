@@ -1,0 +1,258 @@
+/**
+ * RECONCILIATION MASTER - OCTOBER 2025 FINAL (MODIFIED)
+ * 1. Processes ALL data regardless of original date.
+ * 2. Assigns "October 2025" to all entries.
+ * 3. Names tabs "Oct 25 PNs" and "Oct 25 TS".
+ */
+
+// --- CONFIGURATION ---
+const MASTER_SHEET_ID = '1kYypHVwj8sVK9TGsucABKQUUkcEy7Yq414Dxtuw_vPw'; 
+const FOLDER_ID = '1LgcCyCGaff9TE87qR7H8pAPPsvUCs_a2'; 
+const ARCHIVE_FOLDER_ID = '1XVMcntcTnuTQ1X1Ise3qpa5OUOM977ms';
+
+// Specific text strings to filter out
+const POPI_TEXT = "All private information is protected";
+const AMPLO_URL = "www.amplo.biz";
+
+let logCache = []; 
+
+/**
+ * 🏷️ CATEGORY MAPPING ENGINE
+ */
+function getCategoryFromProduct(productName) {
+  if (!productName) return "Other";
+  const p = String(productName).toUpperCase();
+  
+  if (p.includes("PET") || p.includes("HD") || p.includes("PP") || p.includes("PLASTIC") || p.includes("PVC") || p.includes("LD") || p.includes("POLY") || p.includes("CHAPPIES") || p.includes("COKE LIDS") || p.includes("CAP")) return "Plastic";
+  if (p.includes("PAPER") || p.includes("K4") || p.includes("CARDBOARD") || p.includes("HL1") || p.includes("NEWSPAPER") || p.includes("WHITE") || p.includes("COMMON") || p.includes("C/P") || p.includes("CHAP") || p.includes("TETRA")) return "Paper";
+  if (p.includes("METAL") || p.includes("STEEL") || p.includes("CAN") || p.includes("ALUMINIUM") || p.includes("IRON") || p.includes("ALU")) return "Metal";
+  if (p.includes("GLASS")) return "Glass";
+  if (p.includes("WASTE") || p.includes("REFUSE") || p.includes("SUB-GRADE")) return "Waste";
+  
+  return "Other";
+}
+
+/**
+ * 🚀 MAIN EXECUTION
+ */
+function runFullReconciliation() {
+  cacheLog("--- 🚀 October 2025 Processing Started (ALL DATA MODE) ---");
+  
+  const newSs = createNewSpreadsheetInstance();
+  if (!newSs) return;
+  
+  // 1. Process and Route Data
+  const result = processAndRouteData(newSs);
+  
+  if (result.count > 0) {
+    // 2. Generate Trade Summaries
+    generateTradeSummaries(newSs);
+    
+    // 3. Create Dashboard
+    createReportedFiguresTab(newSs, "25");
+    
+    // 4. Cleanup
+    finalizeSpreadsheetStructure(newSs);
+    
+    cacheLog(`✅ Success! Processed ${result.count} files for Oct 25.`);
+  } else {
+    cacheLog("⚠️ No valid data found. Check your folder and file formatting.");
+  }
+
+  flushLogs();
+}
+
+/**
+ * 📂 CSV ROUTER - PROCESSES ALL DATA, ASSIGNS OCT 25
+ */
+function processAndRouteData(targetSs) {
+  const folder = DriveApp.getFolderById(FOLDER_ID);
+  const files = folder.getFiles(); 
+  let count = 0;
+  
+  while (files.hasNext()) {
+    const file = files.next();
+    if (!file.getName().toLowerCase().endsWith('.csv')) continue;
+    
+    const csvData = Utilities.parseCsv(file.getBlob().getDataAsString());
+    const batches = {};
+    let hasRelevantData = false;
+
+    for (let i = 1; i < csvData.length; i++) {
+      const row = csvData[i];
+      if (!row[0]) continue;
+      
+      const rowString = row.join(" ");
+      
+      // Skip unwanted text patterns
+      if (rowString.includes(POPI_TEXT) || rowString.includes(AMPLO_URL)) continue;
+      if (rowString.toUpperCase().includes("SUBTOTAL") || rowString.toUpperCase().includes("GRAND TOTAL")) continue;
+
+      // --- MODIFIED: ACCEPT ALL DATA, ASSIGN OCT 25 DATE ---
+      // Replace whatever date is in column 0 with "October 2025"
+      row[0] = "October 2025";
+
+      // Auto-Category Assignment
+      if (!row[4] || row[4] === "" || row[4] === "Unknown") {
+        row[4] = getCategoryFromProduct(row[5]);
+      }
+
+      const key = "Oct 25 PNs"; 
+      if (!batches[key]) batches[key] = [];
+      batches[key].push(row);
+      hasRelevantData = true;
+    }
+
+    // Write batches and add subtotals
+    for (const tab in batches) {
+      const s = targetSs.getSheetByName(tab) || targetSs.insertSheet(tab);
+      if (s.getLastRow() === 0) {
+        s.appendRow(["Month", "Note #", "Account", "ID", "Category", "Product", "PriceEx", "PriceIn", "Gross", "Tare", "Nett", "Sub", "VAT", "Total"]);
+      }
+      
+      const rawRows = batches[tab].sort((a, b) => (a[1] > b[1]) ? 1 : -1);
+      const finalRows = [];
+      let currentNote = null;
+      let sumNett = 0, sumTotal = 0;
+
+      rawRows.forEach(row => {
+        if (currentNote !== null && row[1] !== currentNote) {
+          finalRows.push(["", "", "SUBTOTAL", "", "", "", "", "", "", "", sumNett, "", "", sumTotal]);
+          finalRows.push(["", "", "", "", "", "", "", "", "", "", "", "", "", ""]); 
+          sumNett = 0; sumTotal = 0;
+        }
+        finalRows.push(row);
+        currentNote = row[1];
+        sumNett += parseFloat(row[10]) || 0;
+        const cleanTotal = String(row[13]).replace(/[R\s,]/g, "");
+        sumTotal += parseFloat(cleanTotal) || 0;
+      });
+      finalRows.push(["", "", "SUBTOTAL", "", "", "", "", "", "", "", sumNett, "", "", sumTotal]);
+
+      s.getRange(s.getLastRow() + 1, 1, finalRows.length, 14).setValues(finalRows);
+    }
+
+    try {
+      file.moveTo(DriveApp.getFolderById(ARCHIVE_FOLDER_ID));
+    } catch(e) { cacheLog(`⚠️ Archive Warning: ${e.message}`); }
+    
+    if (hasRelevantData) count++;
+  }
+  return { count: count, year: "25" };
+}
+
+/**
+ * 📊 TRADE SUMMARY GENERATOR
+ */
+function generateTradeSummaries(ss) {
+  const sheets = ss.getSheets().filter(s => s.getName().includes("PNs"));
+  
+  sheets.forEach(sheet => {
+    const tsName = sheet.getName().replace("PNs", "TS");
+    const data = sheet.getDataRange().getValues(); 
+    const summary = {};
+    let lariatPlasticTotalKg = 0;
+
+    for (let i = 1; i < data.length; i++) {
+      const row = data[i];
+      if (row[2] === "SUBTOTAL" || !row[5]) continue;
+
+      const prod = String(row[5]);
+      const cat = String(row[4]); 
+      const nett = parseFloat(row[10]) || 0; 
+      const totalRaw = String(row[13]).replace(/[R\s,]/g, "").replace(/\.\.+/g, ".");
+      const total = parseFloat(totalRaw) || 0;
+      
+      if (cat.toLowerCase().includes("plastic")) {
+        lariatPlasticTotalKg += nett;
+      }
+
+      if (prod) {
+        if (!summary[prod]) summary[prod] = { cat: cat, weight: 0, amount: 0 };
+        summary[prod].weight += nett;
+        summary[prod].amount += total;
+      }
+    }
+
+    const tsSheet = ss.insertSheet(tsName);
+    tsSheet.getRange(1, 1).setValue(`${tsName} Trade Summary Report`).setFontWeight("bold").setFontSize(14);
+    const h = [["Product Name", "Category", "Description", "Purchase Weight (kg)", "Purchase Total (R)", "", "20% checking"]];
+    tsSheet.getRange(3, 1, 1, 7).setValues(h).setBackground("#f3f3f3").setFontWeight("bold");
+
+    const tsRows = Object.keys(summary).map(p => [p, summary[p].cat, summary[p].cat, summary[p].weight, summary[p].amount, "", summary[p].amount * 0.2]);
+
+    if (tsRows.length > 0) {
+      tsSheet.getRange(4, 1, tsRows.length, 7).setValues(tsRows);
+      const lastRow = tsSheet.getLastRow() + 2;
+      tsSheet.getRange(lastRow, 1, 1, 4)
+             .setValues([["All Plastics Collected (Lariat) (kg)", "", "", lariatPlasticTotalKg]])
+             .setFontWeight("bold")
+             .setBackground("#fff2cc");
+             
+      tsSheet.getRange(4, 4, tsRows.length + 2, 1).setNumberFormat("#,##0.00");
+    }
+  });
+}
+
+/**
+ * 📈 REPORTED FIGURES DASHBOARD
+ */
+function createReportedFiguresTab(ss, defaultYear) {
+  let sheet = ss.getSheetByName("Reported Figures") || ss.insertSheet("Reported Figures");
+  const yy = defaultYear || "25";
+  const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  
+  const headerRow = ["Type of Plastic wastes", "Collected/recyled in KT", "Targets KT /year as per Agreement", ...monthNames.map(m => `${yy}-${m}`), "Total"];
+
+  const content = [
+    ["Total volume of plastics collected and recyled per month", ...new Array(headerRow.length - 1).fill("")], 
+    headerRow,
+    ["All Plastics Collected (Lariat) (kg)", "Collected", "9.9", ...new Array(13).fill("")],
+    ["All Plastics Collected (Lariat) (KT)", "Collected", "9.9", ...new Array(13).fill("")],
+    ["All Plastics Recycled = 0.9 Lariat MW (KT)", "Recycled", "", ...new Array(13).fill("")],
+    ["Checking 20% per month collected", "20% per month", "20%", ...new Array(13).fill("")]
+  ];
+
+  sheet.getRange(1, 1, content.length, headerRow.length).setValues(content);
+  sheet.getRange(1, 1, 1, headerRow.length).merge().setBackground("#92d050").setFontWeight("bold");
+
+  // Populate October Data (Column 13 is Oct)
+  const octTs = ss.getSheetByName("Oct 25 TS");
+  if (octTs) {
+    const tsData = octTs.getDataRange().getValues();
+    let val = 0;
+    for (let r=0; r<tsData.length; r++) {
+      if (tsData[r][0] == "All Plastics Collected (Lariat) (kg)") { val = tsData[r][3]; break; }
+    }
+    sheet.getRange(3, 13).setValue(val);
+  }
+  
+  sheet.getRange(4, 4, 1, 12).setFormulaR1C1("=IF(R[-1]C=\"\",\"\",R[-1]C/1000000)");
+  sheet.getRange(3, 16, 4, 1).setFormula("=SUM(D3:O3)");
+}
+
+function finalizeSpreadsheetStructure(ss) {
+  const repSheet = ss.getSheetByName("Reported Figures");
+  if (repSheet) { ss.setActiveSheet(repSheet); ss.moveActiveSheet(1); }
+  const sheet1 = ss.getSheetByName("Sheet1");
+  if (sheet1) ss.deleteSheet(sheet1);
+}
+
+function createNewSpreadsheetInstance() {
+  try {
+    const ts = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd_HH-mm");
+    const ss = SpreadsheetApp.create(`Lariat_Oct25_Run_${ts}`);
+    DriveApp.getFileById(ss.getId()).moveTo(DriveApp.getFolderById(FOLDER_ID));
+    return ss;
+  } catch (e) { return null; }
+}
+
+function cacheLog(msg) { logCache.push([new Date(), msg]); console.log(msg); }
+
+function flushLogs() {
+  try {
+    const ss = SpreadsheetApp.openById(MASTER_SHEET_ID);
+    const sheet = ss.getSheetByName("System Log") || ss.insertSheet("System Log");
+    if (logCache.length > 0) sheet.getRange(sheet.getLastRow() + 1, 1, logCache.length, 2).setValues(logCache);
+  } catch (e) { console.error("Log error"); }
+}
